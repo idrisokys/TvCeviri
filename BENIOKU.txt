@@ -1,0 +1,10 @@
+APK: Dosyaları (.github klasörü dahil) GitHub deposuna yükle > Actions > APK > PilIzleyici indir.
+
+Tam özellik için (bir kez): Geliştirici seçenekleri > USB hata ayıklama açık.
+Oppo'da "İzin izlemeyi devre dışı bırak" seçeneğini de aç. Sonra bilgisayarda:
+
+adb shell pm grant com.idris.pilizleyici android.permission.DUMP
+adb shell pm grant com.idris.pilizleyici android.permission.PACKAGE_USAGE_STATS
+adb shell pm grant com.idris.pilizleyici android.permission.BATTERY_STATS
+
+Sonra uygulamayı kapatıp aç.
