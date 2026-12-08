@@ -129,6 +129,7 @@ let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","we
         let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         guard let video = c.string?.addingPercentEncoding(withAllowedCharacters: safe),
               let link = URL(string: "omniplayer://weblink?url=" + video) else { return }
+        message = "Gönderilen: " + (item.url.absoluteString)
         if !NSWorkspace.shared.open(link) { message = "OmniPlayer açılamadı. Yüklü mü?" }
     }
 }
