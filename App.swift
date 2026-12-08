@@ -123,11 +123,13 @@ final class Proxy: @unchecked Sendable {
         return true
     }
 
-    func register(_ url: URL, user: String, pass: String, ext: String) -> String {
+    func register(_ url: URL, user: String, pass: String, name: String) -> String {
         lock.lock(); defer { lock.unlock() }
         counter += 1
         routes[String(counter)] = (url, user, pass)
-        return "http://127.0.0.1:\(port)/\(counter)/video.\(ext)"
+        // Gerçek dosya adı korunur (altyazı araması için). Sadece adresi bozan ? ve # kodlanır.
+        let safeName = name.replacingOccurrences(of: "?", with: "%3F").replacingOccurrences(of: "#", with: "%23")
+        return "http://127.0.0.1:\(port)/\(counter)/\(safeName)"
     }
 
     private func accept(_ c: NWConnection) {
@@ -257,9 +259,8 @@ let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","we
     func play(_ item: Item) {
         let s = servers[selected]
         guard Proxy.shared.start() else { message = "Yerel proxy başlatılamadı."; return }
-        let ext = item.url.pathExtension.lowercased()
         let local = Proxy.shared.register(item.url, user: s.user, pass: Keychain.load(selected),
-                                          ext: ext.isEmpty ? "mp4" : ext)
+                                          name: item.url.lastPathComponent)
         let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         guard let video = local.addingPercentEncoding(withAllowedCharacters: safe),
               let link = URL(string: "omniplayer://weblink?url=" + video) else { return }
