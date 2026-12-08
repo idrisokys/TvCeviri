@@ -102,7 +102,8 @@ let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","we
             x.shouldProcessNamespaces = true; x.delegate = d; x.parse()
             let trim = CharacterSet(charactersIn: "/")
             items = d.entries.compactMap { e -> Item? in
-                let encoded = e.href.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
+                let decodedHref = e.href.removingPercentEncoding ?? e.href
+                let encoded = decodedHref.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
                 guard let u = (URL(string: e.href, relativeTo: dir)
                         ?? URL(string: encoded, relativeTo: dir))?.absoluteURL,
                       u.path.trimmingCharacters(in: trim) != dir.path.trimmingCharacters(in: trim),
@@ -120,6 +121,10 @@ let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","we
     func play(_ item: Item) {
         let s = servers[selected]
         guard var c = URLComponents(url: item.url, resolvingAgainstBaseURL: true) else { return }
+        // Çift kodlamayı (%2520 -> %20) önle: yolu tamamen çöz, sonra tek sefer kodla.
+        var raw = c.percentEncodedPath
+        for _ in 0..<5 { guard let d = raw.removingPercentEncoding, d != raw else { break }; raw = d }
+        c.percentEncodedPath = raw.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? raw
         if !s.user.isEmpty { c.user = s.user; c.password = Keychain.load(selected) }
         let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         guard let video = c.string?.addingPercentEncoding(withAllowedCharacters: safe),
@@ -171,8 +176,9 @@ struct ContentView: View {
                     Image(systemName: item.isDir ? "folder" : "film")
                     Text(item.name)
                     Spacer()
-                    Button(item.isDir ? "Aç" : "▶ Oynat") { item.isDir ? m.open(item) : m.play(item) }
                 }
+                .contentShape(Rectangle())
+                .onTapGesture { item.isDir ? m.open(item) : m.play(item) }
             }
         }
         .frame(minWidth: 600, minHeight: 400)
