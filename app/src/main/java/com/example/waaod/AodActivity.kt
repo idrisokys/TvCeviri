@@ -19,7 +19,7 @@ class AodActivity : Activity() {
         val icon = ImageView(this).apply { setImageDrawable(packageManager.getApplicationIcon(WA)) }
         setContentView(FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
-            addView(icon, FrameLayout.LayoutParams(220, 220, Gravity.CENTER))
+            addView(icon, FrameLayout.LayoutParams(110, 110, Gravity.CENTER))
             setOnClickListener { finish() }
         })
         window.insetsController?.hide(android.view.WindowInsets.Type.systemBars())
