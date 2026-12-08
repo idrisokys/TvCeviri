@@ -2,5 +2,6 @@ plugins { id 'com.android.application' }
 android {
   namespace 'com.idris.pilizleyici'
   compileSdk 34
-  defaultConfig { applicationId 'com.idris.pilizleyici'; minSdk 29; targetSdk 33; versionCode 1; versionName '1.0' }
+  defaultConfig { applicationId 'com.idris.pilizleyici'; minSdk 29; targetSdk 33; versionCode 4; versionName '1.3' }
+  signingConfigs { debug { storeFile file('debug.p12'); storeType 'pkcs12'; storePassword 'android'; keyAlias 'debug'; keyPassword 'android' } }
 }
