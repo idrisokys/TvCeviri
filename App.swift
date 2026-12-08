@@ -1,5 +1,6 @@
 import SwiftUI
 import Security
+import Network
 
 struct Server: Codable { var name = ""; var address = ""; var user = "" }
 struct Item: Identifiable { let url: URL; let isDir: Bool; var id: URL { url }
@@ -33,6 +34,141 @@ final class Auth: NSObject, URLSessionTaskDelegate {
            c.previousFailureCount == 0 {
             done(.useCredential, URLCredential(user: user, password: pass, persistence: .forSession))
         } else { done(.performDefaultHandling, nil) }
+    }
+}
+
+/// Tek bir oynatma isteğini WebDAV sunucusundan alıp OmniPlayer'a aktarır.
+final class StreamRelay: NSObject, URLSessionDataDelegate {
+    let conn: NWConnection
+    let user: String, pass: String
+    var task: URLSessionDataTask?
+    var session: URLSession?
+    init(_ c: NWConnection, user: String, pass: String) { conn = c; self.user = user; self.pass = pass }
+
+    func start(_ req: URLRequest) {
+        let ses = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
+        session = ses
+        let t = ses.dataTask(with: req)
+        task = t
+        conn.stateUpdateHandler = { [weak self] st in
+            switch st {
+            case .failed, .cancelled: self?.task?.cancel()
+            default: break
+            }
+        }
+        t.resume()
+        ses.finishTasksAndInvalidate()
+    }
+
+    func urlSession(_ s: URLSession, task: URLSessionTask, didReceive c: URLAuthenticationChallenge,
+                    completionHandler done: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let m = c.protectionSpace.authenticationMethod
+        if !user.isEmpty, c.previousFailureCount == 0,
+           m == NSURLAuthenticationMethodHTTPBasic || m == NSURLAuthenticationMethodHTTPDigest {
+            done(.useCredential, URLCredential(user: user, password: pass, persistence: .forSession))
+        } else { done(.performDefaultHandling, nil) }
+    }
+
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive r: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let h = r as? HTTPURLResponse else { completionHandler(.cancel); conn.cancel(); return }
+        var head = "HTTP/1.1 \(h.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: h.statusCode))\r\n"
+        for k in ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Last-Modified", "ETag"] {
+            if let v = h.value(forHTTPHeaderField: k) { head += "\(k): \(v)\r\n" }
+        }
+        if h.value(forHTTPHeaderField: "Accept-Ranges") == nil { head += "Accept-Ranges: bytes\r\n" }
+        head += "Connection: close\r\n\r\n"
+        conn.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        conn.send(content: data, completion: .contentProcessed { [weak self] e in
+            if e != nil { self?.task?.cancel() }
+        })
+    }
+
+    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        conn.send(content: nil, contentContext: .finalMessage, isComplete: true,
+                  completion: .contentProcessed { [weak self] _ in self?.conn.cancel() })
+    }
+}
+
+/// 127.0.0.1 üzerinde çalışan küçük yerel proxy: adres kodlama ve giriş bilgisi sorunlarını çözer.
+final class Proxy: @unchecked Sendable {
+    static let shared = Proxy()
+    private let q = DispatchQueue(label: "webdav.proxy")
+    private let lock = NSLock()
+    private var listener: NWListener?
+    private var port: UInt16 = 0
+    private var routes: [String: (url: URL, user: String, pass: String)] = [:]
+    private var counter = 0
+
+    func start() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if listener != nil, port != 0 { return true }
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
+        guard let l = try? NWListener(using: params) else { return false }
+        let sem = DispatchSemaphore(value: 0)
+        l.stateUpdateHandler = { [weak self] st in
+            if case .ready = st { self?.port = l.port?.rawValue ?? 0; sem.signal() }
+            if case .failed = st { sem.signal() }
+        }
+        l.newConnectionHandler = { [weak self] c in self?.accept(c) }
+        l.start(queue: q)
+        _ = sem.wait(timeout: .now() + 3)
+        guard port != 0 else { l.cancel(); return false }
+        listener = l
+        return true
+    }
+
+    func register(_ url: URL, user: String, pass: String, ext: String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        counter += 1
+        routes[String(counter)] = (url, user, pass)
+        return "http://127.0.0.1:\(port)/\(counter)/video.\(ext)"
+    }
+
+    private func accept(_ c: NWConnection) {
+        c.start(queue: q)
+        readHead(c, Data())
+    }
+
+    private func readHead(_ c: NWConnection, _ acc: Data) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, err in
+            guard let self = self else { return }
+            var buf = acc
+            if let d = data { buf.append(d) }
+            if buf.range(of: Data("\r\n\r\n".utf8)) != nil { self.respond(c, buf); return }
+            if err != nil || done || buf.count > 65536 { c.cancel(); return }
+            self.readHead(c, buf)
+        }
+    }
+
+    private func respond(_ c: NWConnection, _ raw: Data) {
+        let text = String(decoding: raw, as: UTF8.self)
+        let lines = text.components(separatedBy: "\r\n")
+        let first = (lines.first ?? "").split(separator: " ").map(String.init)
+        guard first.count >= 2 else { c.cancel(); return }
+        let method = first[0].uppercased()
+        let comps = first[1].split(separator: "/").map(String.init)
+        lock.lock(); let route = comps.first.flatMap { routes[$0] }; lock.unlock()
+        guard let r = route, method == "GET" || method == "HEAD" else {
+            c.send(content: Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
+                   completion: .contentProcessed { _ in c.cancel() })
+            return
+        }
+        var req = URLRequest(url: r.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        req.httpMethod = method
+        if let rg = lines.first(where: { $0.lowercased().hasPrefix("range:") }) {
+            req.setValue(rg.dropFirst(6).trimmingCharacters(in: .whitespaces), forHTTPHeaderField: "Range")
+        }
+        if !r.user.isEmpty {
+            req.setValue("Basic " + Data("\(r.user):\(r.pass)".utf8).base64EncodedString(),
+                         forHTTPHeaderField: "Authorization")
+        }
+        StreamRelay(c, user: r.user, pass: r.pass).start(req)
     }
 }
 
@@ -120,16 +256,14 @@ let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","we
 
     func play(_ item: Item) {
         let s = servers[selected]
-        guard var c = URLComponents(url: item.url, resolvingAgainstBaseURL: true) else { return }
-        // Çift kodlamayı (%2520 -> %20) önle: yolu tamamen çöz, sonra tek sefer kodla.
-        var raw = c.percentEncodedPath
-        for _ in 0..<5 { guard let d = raw.removingPercentEncoding, d != raw else { break }; raw = d }
-        c.percentEncodedPath = raw.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? raw
-        if !s.user.isEmpty { c.user = s.user; c.password = Keychain.load(selected) }
+        guard Proxy.shared.start() else { message = "Yerel proxy başlatılamadı."; return }
+        let ext = item.url.pathExtension.lowercased()
+        let local = Proxy.shared.register(item.url, user: s.user, pass: Keychain.load(selected),
+                                          ext: ext.isEmpty ? "mp4" : ext)
         let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        guard let video = c.string?.addingPercentEncoding(withAllowedCharacters: safe),
+        guard let video = local.addingPercentEncoding(withAllowedCharacters: safe),
               let link = URL(string: "omniplayer://weblink?url=" + video) else { return }
-        message = "Gönderilen: " + (item.url.absoluteString)
+        message = ""
         if !NSWorkspace.shared.open(link) { message = "OmniPlayer açılamadı. Yüklü mü?" }
     }
 }
