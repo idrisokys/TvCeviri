@@ -7,6 +7,7 @@
 - WhatsApp bildirimi kalkınca ekran kapanır.
 - Uçak modu açıkken özellik kapalıdır.
 - WhatsApp Business desteklenmez.
+- Üç izin (bildirim erişimi, üstte gösterme, pil muafiyeti) verilince uygulamanın ana ekranı simsiyah olur.
 - Siyah ekran açık kaldığı sürece pil harcar.
 
 ## 1. APK'yı derle
