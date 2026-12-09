@@ -72,7 +72,7 @@ enum Wrap {
         }
     }
 }
-enum Form {
+enum LinkForm {
     case a, plain, mixed, none
     var desc: String {
         switch self {
@@ -84,13 +84,13 @@ enum Form {
     }
 }
 struct Variant: Identifiable {
-    let id: Int; let wrap: Wrap; let form: Form
+    let id: Int; let wrap: Wrap; let form: LinkForm
     var desc: String { "\(wrap.desc) · \(form.desc)" }
 }
 let allVariants: [Variant] = {
     var out: [Variant] = []; var n = 0
     for w in [Wrap.weblinkEnc, .weblinkRaw, .weblinkTwice, .openEnc, .openRaw, .direct, .m3u] {
-        for f in [Form.a, .plain, .mixed] { n += 1; out.append(Variant(id: n, wrap: w, form: f)) }
+        for f in [LinkForm.a, .plain, .mixed] { n += 1; out.append(Variant(id: n, wrap: w, form: f)) }
     }
     n += 1; out.append(Variant(id: n, wrap: .weblinkEnc, form: .none))
     n += 1; out.append(Variant(id: n, wrap: .direct, form: .none))
@@ -98,7 +98,7 @@ let allVariants: [Variant] = {
 }()
 
 struct Links { let a: String, plain: String, mixed: String, none: String, pass: String, auth: Bool
-    func get(_ f: Form) -> String {
+    func get(_ f: LinkForm) -> String {
         switch f { case .a: return a; case .plain: return plain; case .mixed: return mixed; case .none: return none }
     }
     func mask(_ x: String) -> String {
@@ -205,7 +205,7 @@ let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","we
         UserDefaults.standard.set(player.rawValue, forKey: "player")
     }
 
-    func copy(_ item: Item, _ form: Form = .a) {
+    func copy(_ item: Item, _ form: LinkForm = .a) {
         guard let l = links(item) else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(l.get(form), forType: .string)
@@ -301,7 +301,7 @@ struct ContentView: View {
                                 Button("\(v.id) · \(v.desc)") { m.play(item, v) }
                             }
                             Divider()
-                            ForEach([Form.a, .plain, .mixed, .none], id: \.desc) { f in
+                            ForEach([LinkForm.a, .plain, .mixed, .none], id: \.desc) { f in
                                 Button("Linki kopyala · \(f.desc)") { m.copy(item, f) }
                             }
                         }.fixedSize()
