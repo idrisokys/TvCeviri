@@ -540,3 +540,17 @@ extension ClipboardItem {
         return url
     }
 }
+
+extension ClipboardItem {
+    /// Kullanıcının arama satırından eklediği uzun metin (Plan'daki .txt kaydı): dosyada saklanır,
+    /// satıra tıklayınca tam metin penceresi (okuma / düzenleme / arama) açılır.
+    var isTxtRecord: Bool {
+        type == .text && isFileBacked && !isTruncated && sourceApp == "Buffer"
+    }
+
+    /// Arama sorgusu bu link kaydının sayfa başlığında geçiyor mu?
+    func matchesLinkTitle(_ query: String, titles: [String: String]) -> Bool {
+        guard let url = singleLinkURL, let t = titles[url.absoluteString] else { return false }
+        return t.localizedCaseInsensitiveContains(query)
+    }
+}

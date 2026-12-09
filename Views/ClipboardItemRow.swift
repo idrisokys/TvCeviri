@@ -11,6 +11,8 @@ struct ClipboardItemRow: View {
     @ObservedObject private var settings = SettingsManager.shared
     @State private var isHovered = false
     @State private var thumbnail: NSImage?
+    /// Link kaydının sayfa başlığı (varsa adres yerine gösterilir).
+    @State private var linkTitle: String?
 
     private var zoomScale: Double { settings.contentZoomScale }
     private var iconSize: CGFloat { max(18, CGFloat(20 * zoomScale)) }
@@ -30,7 +32,7 @@ struct ClipboardItemRow: View {
     
     /// Truncated preview for list display - short and single line
     private var truncatedPreviewText: String {
-        let text = item.previewText
+        let text = (isLinkItem ? linkTitle : nil) ?? item.previewText
         // Replace newlines and extra whitespace with single space
         let singleLine = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
         // Truncate to 50 characters for compact display
@@ -72,6 +74,13 @@ struct ClipboardItemRow: View {
                 }
             }
 
+            // Metin dosyası (.txt) kaydı rozeti
+            if item.isTxtRecord {
+                Text(".txt")
+                    .font(.system(size: 10 * zoomScale, design: .monospaced))
+                    .foregroundColor(.secondary)
+            }
+
             // Source app badge
             if let app = item.sourceApp {
                 Text(app)
@@ -109,6 +118,13 @@ struct ClipboardItemRow: View {
             isHovered = hovering
         }
         .task(id: item.id) {
+            // Link kaydı: başlık önbellekten ya da sayfadan alınır
+            if isLinkItem, let url = item.singleLinkURL {
+                linkTitle = store.linkTitles[url.absoluteString]
+                if linkTitle == nil { linkTitle = await store.linkTitle(for: url) }
+            } else {
+                linkTitle = nil
+            }
             // Load thumbnail async off main thread
             if item.hasImages && thumbnail == nil {
                 thumbnail = await loadThumbnail()
@@ -167,7 +183,7 @@ struct ClipboardItemRow: View {
         } else {
             switch item.type {
             case .text:
-                Image(systemName: isLinkItem ? "link" : "doc.text")
+                Image(systemName: isLinkItem ? "link" : (item.isTxtRecord ? "doc.plaintext" : "doc.text"))
                     .font(.system(size: 13 * zoomScale))
                     .foregroundColor(.secondary)
             case .image:

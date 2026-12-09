@@ -21,6 +21,8 @@ struct ClipboardListView: View {
     var onTagTap: ((String) -> Void)? = nil
     
     @State private var lastClickedItemID: UUID?
+    /// Tam metin penceresi açık olan .txt kaydı
+    @State private var txtItem: ClipboardItem?
     @State private var lastClickGesture: ClickType = .single
     
     enum ClickType {
@@ -79,6 +81,8 @@ struct ClipboardListView: View {
                                     onSelectSingle(item.id)
                                     // Link satırına tıklandığı anda link açılır
                                     if let url = item.singleLinkURL { NSWorkspace.shared.open(url) }
+                                    // Metin dosyası (.txt) kaydına tıklanınca tam metin açılır
+                                    else if item.isTxtRecord { txtItem = item }
                                 }
                             },
                             alignment: .center
@@ -113,6 +117,9 @@ struct ClipboardListView: View {
                     }
                     scrollTrigger = false
                 }
+            }
+            .sheet(item: $txtItem) { item in
+                TxtRecordSheet(store: store, item: item) { txtItem = nil }
             }
             .onReceive(NotificationCenter.default.publisher(for: .bufferWindowDidOpen)) { _ in
                 // Scroll to the selected item (restored or newly snapped) when the window reopens

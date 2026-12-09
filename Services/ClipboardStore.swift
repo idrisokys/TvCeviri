@@ -11,6 +11,9 @@ class ClipboardStore: ObservableObject {
     @Published var itemFolders: [UUID: UUID] = [:]
     /// Açık klasör; nil = ana klasör.
     @Published var currentFolderID: UUID? = nil
+    /// Link kayıtlarının sayfa başlıkları (adres → başlık). Plan'daki gibi başlık sayfadan alınır.
+    @Published var linkTitles: [String: String] = LinkTitleStore.load()
+    fileprivate var titleRequests: Set<String> = []
     
     private func runOnMain(_ action: @escaping () -> Void) {
         if Thread.isMainThread {
@@ -682,6 +685,172 @@ extension ClipboardStore {
         }
         add(item)
         move(itemIDs: [targetID], to: currentFolderID)
+        if result == .link, let url = item.singleLinkURL {
+            Task { _ = await self.linkTitle(for: url) }   // başlık arka planda alınır, satır sonra güncellenir
+        }
+        return result
+    }
+}
+
+// MARK: - Link kaydı (başlık) ve metin dosyası (.txt) kaydı
+
+extension ClipboardStore {
+    /// Linkin sayfa başlığı: önbellekte varsa hemen, yoksa sayfadan (en fazla 7 sn) alıp saklar.
+    /// Alınamazsa nil döner ve bu oturumda yeniden denenmez.
+    @MainActor
+    func linkTitle(for url: URL) async -> String? {
+        let k = url.absoluteString
+        if let t = linkTitles[k] { return t }
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+        guard !titleRequests.contains(k) else { return nil }
+        titleRequests.insert(k)
+        let t = await PageTitle.fetch(k)
+        if let t = t {
+            linkTitles[k] = t
+            LinkTitleStore.save(linkTitles)
+        }
+        return t
+    }
+
+    /// Metin dosyası kaydının tam metnini kaydeder (Plan'daki .txt düzenleme): dosyayı yazar, önizlemeyi günceller.
+    @discardableResult
+    func saveTxtRecord(_ item: ClipboardItem, text: String) -> Bool {
+        guard let filename = item.textFilename else { return false }
+        let url = textsDirectory.appendingPathComponent(filename)
+        do { try text.write(to: url, atomically: true, encoding: .utf8) } catch {
+            print("[Buffer] Failed to save text record: \(error)")
+            return false
+        }
+        let preview = String(text.prefix(500))
+        runOnMain { [weak self] in
+            guard let self = self, let i = self.items.firstIndex(where: { $0.id == item.id }) else { return }
+            self.items[i].textContent = preview
+            self.items[i].rtfData = nil
+            self.items[i].htmlData = nil
+            self.items[i].storedHasRichText = false
+            DatabaseManager.shared.updateText(id: item.id, textContent: preview, previewText: self.items[i].previewText)
+        }
+        return true
+    }
+}
+
+/// Link başlıklarının kalıcı önbelleği (UserDefaults).
+enum LinkTitleStore {
+    private static let key = "linkTitles"
+    private static let maxCount = 3000
+
+    static func load() -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+    }
+
+    static func save(_ titles: [String: String]) {
+        var d = titles
+        if d.count > maxCount { for k in d.keys.prefix(d.count - maxCount) { d.removeValue(forKey: k) } }
+        UserDefaults.standard.set(d, forKey: key)
+    }
+}
+
+/// Bir web sayfasının <title> değerini indirir ve çözümler (Plan'daki PageTitle'ın Buffer uyarlaması).
+enum PageTitle {
+    private static let badTitles = ["just a moment", "access denied", "attention required", "403 forbidden",
+                                    "robot check", "are you a robot", "verifying you are human", "bir dakika", "erişim engellendi"]
+    private static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
+
+    private static let session: URLSession = {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 3
+        c.waitsForConnectivity = false
+        c.httpCookieStorage = nil
+        c.urlCache = nil
+        return URLSession(configuration: c)
+    }()
+
+    /// Sayfanın <title> değerini getirir (en fazla 7 sn); olmazsa nil.
+    static func fetch(_ url: String) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask { await fetchInner(url) }
+            group.addTask { try? await Task.sleep(nanoseconds: 7_000_000_000); return nil }
+            var result: String? = nil
+            if let r = await group.next() { result = r }
+            group.cancelAll()
+            return result
+        }
+    }
+
+    private static func fetchInner(_ url: String) async -> String? {
+        var target = url
+        if target.lowercased().hasPrefix("http://") { target = "https://" + String(target.dropFirst(7)) }
+        guard let u = URL(string: target) else { return nil }
+        var req = URLRequest(url: u)
+        req.timeoutInterval = 3
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("tr,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        do {
+            let (bytes, resp) = try await session.bytes(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+            var buf = Data()
+            for try await b in bytes {
+                buf.append(b)
+                if buf.count >= 160_000 { break }
+                if b == 0x3E, buf.count >= 8,
+                   String(data: Data(buf.suffix(8)), encoding: .isoLatin1)?.lowercased() == "</title>" { break }
+            }
+            return parseTitle(buf, contentType: http.value(forHTTPHeaderField: "Content-Type"))
+        } catch {
+            return nil
+        }
+    }
+
+    private static func firstGroup(_ pattern: String, in s: String, options: NSRegularExpression.Options = [.caseInsensitive]) -> String? {
+        guard let re = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+        let ns = s as NSString
+        guard let m = re.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)), m.numberOfRanges > 1,
+              m.range(at: 1).location != NSNotFound else { return nil }
+        return ns.substring(with: m.range(at: 1))
+    }
+
+    private static func encoding(_ name: String?) -> String.Encoding {
+        guard let n = name else { return .utf8 }
+        let cf = CFStringConvertIANACharSetNameToEncoding(n as CFString)
+        if cf == kCFStringEncodingInvalidId { return .utf8 }
+        return String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
+    }
+
+    private static func parseTitle(_ buf: Data, contentType: String?) -> String? {
+        let head = String(data: buf, encoding: .isoLatin1) ?? ""
+        let cs = firstGroup("charset=([\\w-]+)", in: contentType ?? "")
+            ?? firstGroup("<meta[^>]+charset=[\"']?([\\w-]+)", in: head)
+        let html = String(data: buf, encoding: encoding(cs)) ?? String(decoding: buf, as: UTF8.self)
+        let raw = firstGroup("<title[^>]*>(.*?)</title>", in: html, options: [.caseInsensitive, .dotMatchesLineSeparators])
+            ?? firstGroup("<meta[^>]+(?:property|name)=[\"'](?:og|twitter):title[\"'][^>]+content=[\"']([^\"']+)", in: html)
+            ?? firstGroup("<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+(?:property|name)=[\"'](?:og|twitter):title", in: html)
+        guard let raw = raw else { return nil }
+        let t = decodeEntities(raw).replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty || badTitles.contains(where: { t.lowercased().hasPrefix($0) }) { return nil }
+        return t
+    }
+
+    private static func decodeEntities(_ s: String) -> String {
+        var result = s
+        if let re = try? NSRegularExpression(pattern: "&#([xX]?)([0-9a-fA-F]+);") {
+            let ns = s as NSString
+            for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)).reversed() {
+                let hex = ns.substring(with: m.range(at: 1)).isEmpty == false
+                let digits = ns.substring(with: m.range(at: 2))
+                if let code = UInt32(digits, radix: hex ? 16 : 10), let sc = Unicode.Scalar(code),
+                   let r = Range(m.range, in: result) {
+                    result.replaceSubrange(r, with: String(Character(sc)))
+                }
+            }
+        }
+        let named: [(String, String)] = [
+            ("&nbsp;", " "), ("&quot;", "\""), ("&apos;", "'"), ("&lt;", "<"), ("&gt;", ">"),
+            ("&ccedil;", "ç"), ("&Ccedil;", "Ç"), ("&ouml;", "ö"), ("&Ouml;", "Ö"), ("&uuml;", "ü"), ("&Uuml;", "Ü"),
+            ("&ndash;", "–"), ("&mdash;", "—"), ("&hellip;", "…"), ("&rsquo;", "’"), ("&lsquo;", "‘"),
+            ("&ldquo;", "“"), ("&rdquo;", "”"), ("&amp;", "&")
+        ]
+        for (k, v) in named { result = result.replacingOccurrences(of: k, with: v) }
         return result
     }
 }

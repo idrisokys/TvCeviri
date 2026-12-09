@@ -189,3 +189,14 @@ tag filters.
 - Builds here are ad-hoc signed, not notarized. On a different Mac the first
   launch may require right-click -> Open (or stripping the quarantine
   attribute). This does not affect normal local use.
+
+---
+
+## Link ve .txt kayıtları (Plan mantığı)
+
+- **Link kaydı:** arama satırından eklenen tek parça link, sayfa başlığıyla gösterilir
+  (başlık arka planda alınır, `UserDefaults` içinde önbelleklenir). Tıklayınca açılır.
+  Arama, başlıkta da eşleşir.
+- **.txt kaydı:** sınırı (116 karakter) aşan metin dosya olarak saklanır; satırda `.txt` rozeti
+  görünür, tıklayınca tam metin penceresi açılır (okuma, arama, düzenleme, kaydetme).
+  Arama Türkçe harfleri sadeleştirir. Kaydedilmemiş değişiklikle kapatırken sorulur.

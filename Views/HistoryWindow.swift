@@ -356,6 +356,7 @@ struct HistoryContentView: View {
         if !query.isEmpty && !query.hasPrefix("#") {
             base = base.filter { item in
                 ClipboardItem.matches(item: item, query: query)
+                    || item.matchesLinkTitle(query, titles: store.linkTitles)
             }
         }
         // Arama/etiket yokken yalnızca açık klasörün öğeleri; aranırken tüm klasörlerde ara.
