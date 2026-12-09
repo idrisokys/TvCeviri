@@ -668,9 +668,16 @@ struct HistoryContentView: View {
                 listPane
                     .frame(minWidth: 280, maxWidth: 350)
                 
-                // Right: Detail
-                detailPane
-                    .frame(minWidth: 300)
+                // Right: Detail (.txt kaydı seçiliyse tam metin burada açılır)
+                Group {
+                    if selectionCount == 1, let txt = selectedItems.first, txt.isTxtRecord {
+                        TxtRecordPanel(store: store, item: txt)
+                            .id(txt.id)
+                    } else {
+                        detailPane
+                    }
+                }
+                .frame(minWidth: 300)
             }
             
             Divider()

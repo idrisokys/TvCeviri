@@ -355,3 +355,76 @@ let keyCodeNames: [UInt16: String] = [
     41: ";", 42: "\\", 43: ",", 44: "/", 45: "N", 46: "M", 47: ".",
     49: "Space", 50: "`"
 ]
+
+
+// MARK: - Veri kayıt yeri
+
+/// Verilerin (veritabanı, resimler, .txt dosyaları) saklandığı klasör. Kullanıcı başka bir klasör seçebilir.
+/// Seçim uygulama yeniden başlayınca geçerli olur; eski klasördeki veriler yeni klasöre kopyalanır
+/// (yeni klasörde zaten olan dosyaların üzerine yazılmaz, eski klasör silinmez).
+enum StorageLocation {
+    private static let pathKey = "customStoragePath"
+    private static let pendingFromKey = "pendingStorageMoveFrom"
+
+    static var defaultDirectory: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        // Debug builds use a separate data directory so running from Xcode never
+        // reads or overwrites the real release app's clipboard history.
+        #if DEBUG
+        let folderName = "Buffer-dev"
+        #else
+        let folderName = "Buffer"
+        #endif
+        return appSupport.appendingPathComponent(folderName, isDirectory: true)
+    }
+
+    static var customDirectory: URL? {
+        guard let path = UserDefaults.standard.string(forKey: pathKey), !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true)
+    }
+
+    static var currentDirectory: URL { customDirectory ?? defaultDirectory }
+
+    /// Açılışta, veritabanı açılmadan önce çağrılır: bekleyen taşımayı uygular.
+    static func applyPendingMove() {
+        let d = UserDefaults.standard
+        guard let from = d.string(forKey: pendingFromKey) else { return }
+        d.removeObject(forKey: pendingFromKey)
+        let source = URL(fileURLWithPath: from, isDirectory: true)
+        let dest = currentDirectory
+        guard source.standardizedFileURL != dest.standardizedFileURL else { return }
+        merge(source, into: dest)
+    }
+
+    private static func merge(_ src: URL, into dst: URL) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dst, withIntermediateDirectories: true)
+        guard let children = try? fm.contentsOfDirectory(at: src, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+        for child in children {
+            let target = dst.appendingPathComponent(child.lastPathComponent)
+            let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                merge(child, into: target)
+            } else if !fm.fileExists(atPath: target.path) {
+                do { try fm.copyItem(at: child, to: target) }
+                catch { print("[Buffer] Failed to copy \(child.lastPathComponent): \(error)") }
+            }
+        }
+    }
+
+    /// Yeni kayıt yerini kaydeder (nil: varsayılana dön) ve veriler bir sonraki açılışta taşınır.
+    static func setDirectory(_ url: URL?) {
+        let d = UserDefaults.standard
+        if d.string(forKey: pendingFromKey) == nil { d.set(currentDirectory.path, forKey: pendingFromKey) }
+        if let url = url { d.set(url.path, forKey: pathKey) } else { d.removeObject(forKey: pathKey) }
+    }
+
+    /// Uygulamayı yeniden başlatır.
+    static func relaunch() {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh")
+        task.arguments = ["-c", "sleep 1; /usr/bin/open -n \"$0\"", Bundle.main.bundleURL.path]
+        try? task.run()
+        NSApp.terminate(nil)
+    }
+}

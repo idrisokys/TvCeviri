@@ -28,17 +28,7 @@ class ClipboardStore: ObservableObject {
     private let saveQueue = DispatchQueue(label: "com.buffer.save", qos: .utility)
     private var ocrInProgress: Set<UUID> = []
     
-    private var storageDirectory: URL {
-        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        // Debug builds use a separate data directory so running from Xcode never
-        // reads or overwrites the real release app's clipboard history.
-        #if DEBUG
-        let folderName = "Buffer-dev"
-        #else
-        let folderName = "Buffer"
-        #endif
-        return appSupport.appendingPathComponent(folderName, isDirectory: true)
-    }
+    private var storageDirectory: URL { StorageLocation.currentDirectory }
     
     private var historyFileURL: URL {
         storageDirectory.appendingPathComponent("history.json")
@@ -57,6 +47,7 @@ class ClipboardStore: ObservableObject {
     }
     
     init() {
+        StorageLocation.applyPendingMove()
         ensureDirectoriesExist()
         DatabaseManager.shared.initialize(databaseURL: databaseFileURL)
         DatabaseManager.shared.migrateFromJSONIfNeeded(jsonURL: historyFileURL)
@@ -95,11 +86,24 @@ class ClipboardStore: ObservableObject {
     func add(_ item: ClipboardItem) {
         // Must be called on main thread for SwiftUI updates
         if Thread.isMainThread {
-            performAdd(item)
+            addInCurrentFolder(item)
         } else {
             DispatchQueue.main.sync {
-                performAdd(item)
+                addInCurrentFolder(item)
             }
+        }
+    }
+
+    /// Kopyalanan öğe de arama satırından eklenen gibi açık klasöre konur.
+    private func addInCurrentFolder(_ item: ClipboardItem) {
+        var targetID = item.id
+        if SettingsManager.shared.deduplicateHistory,
+           let dup = Self.duplicateInlineTextIndex(for: item, in: items) {
+            targetID = items[dup].id
+        }
+        performAdd(item)
+        if let folder = currentFolderID, itemFolders[targetID] == nil {
+            move(itemIDs: [targetID], to: folder)
         }
     }
     

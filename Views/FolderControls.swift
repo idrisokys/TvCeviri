@@ -149,12 +149,12 @@ struct FolderStrip: View {
 
 // MARK: - Metin dosyası (.txt) kaydı: tam metin penceresi
 
-/// Plan'daki .txt görünümünün Buffer uyarlaması: tam metin okunur, aranır (Türkçe harfler sadeleştirilerek),
-/// düzenlenir ve kaydedilir. Kaydedilmemiş değişiklik varken kapatılırsa sorulur.
-struct TxtRecordSheet: View {
+/// Plan'daki .txt görünümünün Buffer uyarlaması; sağ kenarda (detay bölmesinde) açılır: tam metin okunur,
+/// aranır (Türkçe harfler sadeleştirilerek), düzenlenir ve kaydedilir. Başka kayda geçilirken
+/// kaydedilmemiş değişiklik varsa otomatik kaydedilir.
+struct TxtRecordPanel: View {
     let store: ClipboardStore
     let item: ClipboardItem
-    let onClose: () -> Void
 
     @State private var saved = ""
     @State private var draft = ""
@@ -162,7 +162,6 @@ struct TxtRecordSheet: View {
     @State private var query = ""
     @State private var matchIndex = 0
     @State private var matchCount = 0
-    @State private var askDiscard = false
     @State private var saveFailed = false
 
     private var dirty: Bool { editing && draft != saved }
@@ -175,12 +174,6 @@ struct TxtRecordSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Button(action: requestClose) {
-                    Image(systemName: "chevron.backward")
-                }
-                .keyboardShortcut(.cancelAction)
-                .help("Geri")
-
                 Text(titleText)
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
@@ -188,9 +181,9 @@ struct TxtRecordSheet: View {
                 Spacer(minLength: 8)
 
                 if !editing {
-                    TextField("Metinde ara", text: $query)
+                    TextField("Ara", text: $query)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 170)
+                        .frame(width: 130)
                         .onChange(of: query) { _ in matchIndex = 0 }
                         .onSubmit { step(1) }
                     if !query.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -222,17 +215,13 @@ struct TxtRecordSheet: View {
                         matchIndex: matchIndex,
                         matchCount: $matchCount)
         }
-        .frame(minWidth: 560, minHeight: 420)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             let t = store.fullText(for: item) ?? ""
             saved = t
             draft = t
         }
-        .confirmationDialog("Kaydedilmemiş değişiklikler var", isPresented: $askDiscard) {
-            Button("Kaydet") { save(thenClose: true) }
-            Button("Kaydetme", role: .destructive) { discard(); onClose() }
-            Button("Devam et", role: .cancel) {}
-        }
+        .onDisappear { if dirty { _ = store.saveTxtRecord(item, text: draft) } }
         .alert("Kaydedilemedi", isPresented: $saveFailed) {
             Button("Tamam", role: .cancel) {}
         }
@@ -254,22 +243,16 @@ struct TxtRecordSheet: View {
         editing = false
     }
 
-    private func save(thenClose: Bool = false) {
+    private func save() {
         let t = draft
         if store.saveTxtRecord(item, text: t) {
             saved = t
             editing = false
-            if thenClose { onClose() }
         } else {
             saveFailed = true
         }
     }
 
-    private func requestClose() {
-        if dirty { askDiscard = true }
-        else if editing { editing = false }
-        else { onClose() }
-    }
 }
 
 /// Metin görünümü (NSTextView): okuma ya da düzenleme, eşleşmeleri vurgular ve geçerli eşleşmeye kaydırır.

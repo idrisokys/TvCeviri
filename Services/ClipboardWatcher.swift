@@ -261,7 +261,12 @@ class ClipboardWatcher: ObservableObject {
                                 links: [WebLink] = [],
                                 remoteImageMap: [String: String] = [:]) -> ClipboardItem? {
         let textSize = text.utf8.count
-        if textSize <= inlineTextLimit {
+        // Arama satırından eklenenle aynı kural: tek parça link satır içi kalır (link kaydı),
+        // sınırı aşan metin dosyada saklanır (.txt kaydı).
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSingleLink = !trimmed.contains(where: { $0.isWhitespace }) && !ClipboardItem.detectURLs(in: trimmed).isEmpty
+        let fitsInline = textSize <= inlineTextLimit && (isSingleLink || text.count <= ClipboardStore.addMax)
+        if fitsInline {
             var item = ClipboardItem.text(text, sourceApp: sourceApp, rtfData: rtf, htmlData: html, rtfdData: rtfd)
             item.imageFilenames = imageFilenames
             item.links = links

@@ -542,10 +542,10 @@ extension ClipboardItem {
 }
 
 extension ClipboardItem {
-    /// Kullanıcının arama satırından eklediği uzun metin (Plan'daki .txt kaydı): dosyada saklanır,
+    /// Dosyada saklanan uzun metin (Plan'daki .txt kaydı; arama satırından eklenen de kopyalanan da): dosyada saklanır,
     /// satıra tıklayınca tam metin penceresi (okuma / düzenleme / arama) açılır.
     var isTxtRecord: Bool {
-        type == .text && isFileBacked && !isTruncated && sourceApp == "Buffer"
+        type == .text && isFileBacked && !isTruncated
     }
 
     /// Arama sorgusu bu link kaydının sayfa başlığında geçiyor mu?

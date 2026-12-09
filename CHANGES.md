@@ -198,5 +198,26 @@ tag filters.
   (başlık arka planda alınır, `UserDefaults` içinde önbelleklenir). Tıklayınca açılır.
   Arama, başlıkta da eşleşir.
 - **.txt kaydı:** sınırı (116 karakter) aşan metin dosya olarak saklanır; satırda `.txt` rozeti
-  görünür, tıklayınca tam metin penceresi açılır (okuma, arama, düzenleme, kaydetme).
-  Arama Türkçe harfleri sadeleştirir. Kaydedilmemiş değişiklikle kapatırken sorulur.
+  görünür, tıklayınca tam metin sağ kenardaki detay bölmesinde açılır (okuma, arama, düzenleme, kaydetme).
+  Arama Türkçe harfleri sadeleştirir. Düzenleme açıkken başka kayda geçilirse değişiklik otomatik kaydedilir.
+
+- **Kopyalananlar:** panodan kopyalanan metinler de aynı kuralla saklanır (tek parça link → link kaydı,
+  116 karakteri aşan metin → .txt kaydı) ve açık klasöre konur. Tıklama davranışı (link açılır,
+  .txt sağ kenardaki detay bölmesinde açılır) kopyalananlar için de geçerlidir.
+
+
+## Tıklayınca / uzun basınca kopyalama (Plan mantığı)
+
+- **Tek tık:** Kısa düz metin kaydına (link ve .txt olmayan) tıklayınca metin doğrudan panoya kopyalanır,
+  kısa süre "Kopyalandı" görünür. Link yine açılır, .txt yine sağ bölmede açılır. ⌘/⇧ ile tıklama sadece seçim yapar.
+- **Uzun basma (0,5 sn):** Her kayıtta içerik panoya kopyalanır (link: adres, .txt: tam metin, metin: kendisi).
+  Tıklama artık fare bırakılınca işlenir; uzun basılırsa link açılmaz.
+
+
+## Veri kayıt yeri seçilebilir
+
+- Ayarlar > General > **Data Location**: veritabanı, resimler ve .txt dosyalarının saklandığı klasör seçilebilir
+  ("Choose…"), "Default" ile varsayılana dönülür.
+- Değişiklikte uygulama yeniden başlar; eski klasördeki veriler yenisine kopyalanır (yeni klasörde olan dosyaların
+  üzerine yazılmaz, eski klasör silinmez). Seçilen klasörde zaten bir Buffer verisi varsa o kullanılır.
+- Kod: `StorageLocation` (Services/SettingsManager.swift), `ClipboardStore.storageDirectory` buradan okur.

@@ -381,11 +381,57 @@ struct SettingsView: View {
                             settings.save()
                         }
                 }
+
+                rowDivider
+                
+                // Storage location
+                settingsRow {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Data Location")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(StorageLocation.currentDirectory.path)
+                            .font(.system(size: 11))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(StorageLocation.currentDirectory.path)
+                    }
+                    Spacer()
+                    Button("Choose…") { chooseStorageLocation() }
+                    if StorageLocation.customDirectory != nil {
+                        Button("Default") { changeStorageLocation(to: nil) }
+                    }
+                }
             }
             
             // 5. About Section
             aboutSection
         }
+    }
+    
+    // MARK: - Storage location
+    
+    private func chooseStorageLocation() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Select"
+        panel.message = "Choose where Buffer stores its data"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        changeStorageLocation(to: url)
+    }
+    
+    private func changeStorageLocation(to url: URL?) {
+        let alert = NSAlert()
+        alert.messageText = "Change data location?"
+        alert.informativeText = "Buffer will copy your existing data to the new location and restart. The old folder is left untouched."
+        alert.addButton(withTitle: "Move and Restart")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        StorageLocation.setDirectory(url)
+        StorageLocation.relaunch()
     }
     
     // MARK: - Inset Group Helpers
