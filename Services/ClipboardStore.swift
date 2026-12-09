@@ -73,7 +73,7 @@ class ClipboardStore: ObservableObject {
         var trimmed = items
         var removedItems: [ClipboardItem] = []
         while trimmed.count > maxItems {
-            if let idx = trimmed.lastIndex(where: { !$0.isPinned && !$0.isBookmarked && $0.tags.isEmpty }) {
+            if let idx = trimmed.lastIndex(where: { !$0.isPinned && !$0.isBookmarked && $0.tags.isEmpty && itemFolders[$0.id] == nil }) {
                 let removed = trimmed.remove(at: idx)
                 deleteAssociatedFiles(for: removed)
                 removedItems.append(removed)
@@ -128,16 +128,14 @@ class ClipboardStore: ObservableObject {
         
         // Evict oldest unprotected item if over limit
         if let maxItems = maxItems, items.count > maxItems {
-            let removed: ClipboardItem
-            if let indexToRemove = items.lastIndex(where: { !$0.isPinned && !$0.isBookmarked && $0.tags.isEmpty }) {
-                removed = items.remove(at: indexToRemove)
-            } else {
-                // All items are protected — remove the oldest one anyway
-                removed = items.removeLast()
+            // Klasördeki öğeler hiçbir koşulda silinmez; korumasız öğe yoksa sınır aşılabilir.
+            if let indexToRemove = items.lastIndex(where: { !$0.isPinned && !$0.isBookmarked && $0.tags.isEmpty && itemFolders[$0.id] == nil })
+                ?? items.lastIndex(where: { itemFolders[$0.id] == nil }) {
+                let removed = items.remove(at: indexToRemove)
+                deleteAssociatedFiles(for: removed)
+                ThumbnailCache.shared.removeImage(for: removed.id)
+                DatabaseManager.shared.delete(id: removed.id)
             }
-            deleteAssociatedFiles(for: removed)
-            ThumbnailCache.shared.removeImage(for: removed.id)
-            DatabaseManager.shared.delete(id: removed.id)
         }
         
         print("[Buffer] Store: New count: \(items.count)")
@@ -197,9 +195,13 @@ class ClipboardStore: ObservableObject {
         }
     }
     
+    /// Bir klasöre taşınmış (ya da klasör açıkken eklenmiş) öğe asla silinmez.
+    func isLockedInFolder(_ id: UUID) -> Bool { itemFolders[id] != nil }
+
     func delete(_ item: ClipboardItem) {
         runOnMain { [weak self] in
             guard let self = self else { return }
+            guard !self.isLockedInFolder(item.id) else { return }
             self.items.removeAll { $0.id == item.id }
             self.deleteAssociatedFiles(for: item)
             ThumbnailCache.shared.removeImage(for: item.id)
@@ -208,9 +210,11 @@ class ClipboardStore: ObservableObject {
     }
     
     /// Delete multiple items in a single batch operation
-    func delete(_ itemsToDelete: [ClipboardItem]) {
+    func delete(_ allRequested: [ClipboardItem]) {
         runOnMain { [weak self] in
             guard let self = self else { return }
+            let itemsToDelete = allRequested.filter { !self.isLockedInFolder($0.id) }
+            guard !itemsToDelete.isEmpty else { return }
             let ids = Set(itemsToDelete.map { $0.id })
             self.items.removeAll { ids.contains($0.id) }
             for item in itemsToDelete {
@@ -322,11 +326,13 @@ class ClipboardStore: ObservableObject {
             guard let self = self else { return }
             let itemsToDelete: [ClipboardItem]
             if keepProtected {
-                itemsToDelete = self.items.filter { !$0.isPinned && !$0.isBookmarked && $0.tags.isEmpty }
-                self.items.removeAll { !$0.isPinned && !$0.isBookmarked && $0.tags.isEmpty }
+                itemsToDelete = self.items.filter { !$0.isPinned && !$0.isBookmarked && $0.tags.isEmpty && !self.isLockedInFolder($0.id) }
+                let ids = Set(itemsToDelete.map { $0.id })
+                self.items.removeAll { ids.contains($0.id) }
             } else {
-                itemsToDelete = self.items
-                self.items.removeAll()
+                itemsToDelete = self.items.filter { !self.isLockedInFolder($0.id) }
+                let ids = Set(itemsToDelete.map { $0.id })
+                self.items.removeAll { ids.contains($0.id) }
             }
             for item in itemsToDelete {
                 self.deleteAssociatedFiles(for: item)

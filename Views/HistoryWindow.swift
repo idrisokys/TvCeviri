@@ -397,6 +397,17 @@ struct HistoryContentView: View {
         selectedIDs = selectedID.map { [$0] } ?? []
     }
 
+    /// Arama simgesine basılınca çalışır: yazılan metni tüm klasörlerde arar.
+    private func runSearch() {
+        searchDebounceTask?.cancel()
+        guard !searchText.hasPrefix("#") else { return }
+        debouncedSearchText = searchText
+        updateFilteredItems()
+        let first = filteredItems.first(where: { !$0.isPinned }) ?? filteredItems.first
+        selectedID = first?.id
+        selectedIDs = first.map { [$0.id] } ?? []
+    }
+
     private func updateFilteredItems() {
         self.filteredItems = computeFilteredItems()
     }
@@ -690,18 +701,10 @@ struct HistoryContentView: View {
             
             searchDebounceTask?.cancel()
             
+            // Yazarken arama yapılmaz; yalnızca arama simgesine basınca (runSearch) aranır.
+            // Alan boşaltılınca liste hemen eski haline döner.
             if newValue.isEmpty {
-                // Instantly update when search text is cleared
                 debouncedSearchText = newValue
-            } else {
-                searchDebounceTask = Task {
-                    // 200ms debounce
-                    try? await Task.sleep(nanoseconds: 200_000_000)
-                    guard !Task.isCancelled else { return }
-                    await MainActor.run {
-                        debouncedSearchText = newValue
-                    }
-                }
             }
         }
         .onChange(of: store.currentFolderID) { _ in
@@ -998,7 +1001,7 @@ struct HistoryContentView: View {
                         searchText = ""
                         showTagAutocomplete = false
                     }
-                } else if isSearchFocused && !searchText.trimmingCharacters(in: .whitespaces).isEmpty && filteredItems.isEmpty {
+                } else if isSearchFocused && !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
                     addSearchTextAsItem()
                 } else if !selectedItems.isEmpty {
                     onPasteMultiple(Array(selectedItems))
@@ -1317,9 +1320,15 @@ struct HistoryContentView: View {
                 .padding(.trailing, 2)
 
             // Search icon
-            Image(systemName: "magnifyingglass")
-                .foregroundColor(.secondary.opacity(0.7))
-                .font(.system(size: 13, weight: .medium))
+            Button(action: runSearch) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundColor(searchText.isEmpty ? .secondary.opacity(0.7) : .accentColor)
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Ara (yalnızca bu simgeye basınca aranır)")
 
             if let tag = activeTagFilter {
                 HStack(spacing: 3) {
@@ -1341,21 +1350,11 @@ struct HistoryContentView: View {
                     .stroke(TagChip.color(for: tag).opacity(0.2), lineWidth: 0.5))
             }
 
-            TextField("Search, #tag, or type:image…", text: $searchText)
+            TextField("Enter: ekle · 🔍: ara (#etiket, type:image)", text: $searchText)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .focused($isSearchFocused)
             
-            if !searchText.isEmpty && !searchText.hasPrefix("#") {
-                Button(action: addSearchTextAsItem) {
-                    Image(systemName: "plus.circle.fill")
-                        .foregroundColor(.accentColor.opacity(0.85))
-                        .font(.system(size: 13))
-                }
-                .buttonStyle(.plain)
-                .help("Yazılanı ekle (link → link, kısa metin → not, uzun metin → metin dosyası)")
-            }
-
             if !searchText.isEmpty {
                 Button(action: { searchText = "" }) {
                     Image(systemName: "xmark.circle.fill")

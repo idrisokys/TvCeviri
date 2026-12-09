@@ -77,6 +77,8 @@ struct ClipboardListView: View {
                                 } else {
                                     // Regular click: single select
                                     onSelectSingle(item.id)
+                                    // Link satırına tıklandığı anda link açılır
+                                    if let url = item.singleLinkURL { NSWorkspace.shared.open(url) }
                                 }
                             },
                             alignment: .center

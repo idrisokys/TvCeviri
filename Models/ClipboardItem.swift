@@ -528,3 +528,15 @@ enum TableDetector {
         return head + [tail]
     }
 }
+
+extension ClipboardItem {
+    /// Tek parça link olan metin öğesinin adresi (satıra tıklanınca açılır). Link değilse nil.
+    var singleLinkURL: URL? {
+        guard type == .text, !isTruncated,
+              let t = textContent?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !t.isEmpty, !t.contains(where: { $0.isWhitespace }),
+              let first = ClipboardItem.detectURLs(in: t).first,
+              let url = URL(string: first) else { return nil }
+        return url
+    }
+}
