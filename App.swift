@@ -1,6 +1,5 @@
 import SwiftUI
 import Security
-import Network
 
 struct Server: Codable { var name = ""; var address = ""; var user = "" }
 struct Item: Identifiable { let url: URL; let isDir: Bool; var id: URL { url }
@@ -37,143 +36,6 @@ final class Auth: NSObject, URLSessionTaskDelegate {
     }
 }
 
-/// Tek bir oynatma isteğini WebDAV sunucusundan alıp OmniPlayer'a aktarır.
-final class StreamRelay: NSObject, URLSessionDataDelegate {
-    let conn: NWConnection
-    let user: String, pass: String
-    var task: URLSessionDataTask?
-    var session: URLSession?
-    init(_ c: NWConnection, user: String, pass: String) { conn = c; self.user = user; self.pass = pass }
-
-    func start(_ req: URLRequest) {
-        let ses = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
-        session = ses
-        let t = ses.dataTask(with: req)
-        task = t
-        conn.stateUpdateHandler = { [weak self] st in
-            switch st {
-            case .failed, .cancelled: self?.task?.cancel()
-            default: break
-            }
-        }
-        t.resume()
-        ses.finishTasksAndInvalidate()
-    }
-
-    func urlSession(_ s: URLSession, task: URLSessionTask, didReceive c: URLAuthenticationChallenge,
-                    completionHandler done: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        let m = c.protectionSpace.authenticationMethod
-        if !user.isEmpty, c.previousFailureCount == 0,
-           m == NSURLAuthenticationMethodHTTPBasic || m == NSURLAuthenticationMethodHTTPDigest {
-            done(.useCredential, URLCredential(user: user, password: pass, persistence: .forSession))
-        } else { done(.performDefaultHandling, nil) }
-    }
-
-    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive r: URLResponse,
-                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let h = r as? HTTPURLResponse else { completionHandler(.cancel); conn.cancel(); return }
-        var head = "HTTP/1.1 \(h.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: h.statusCode))\r\n"
-        for k in ["Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Last-Modified", "ETag"] {
-            if let v = h.value(forHTTPHeaderField: k) { head += "\(k): \(v)\r\n" }
-        }
-        if h.value(forHTTPHeaderField: "Accept-Ranges") == nil { head += "Accept-Ranges: bytes\r\n" }
-        head += "Connection: close\r\n\r\n"
-        conn.send(content: Data(head.utf8), completion: .contentProcessed { _ in })
-        completionHandler(.allow)
-    }
-
-    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        conn.send(content: data, completion: .contentProcessed { [weak self] e in
-            if e != nil { self?.task?.cancel() }
-        })
-    }
-
-    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        conn.send(content: nil, contentContext: .finalMessage, isComplete: true,
-                  completion: .contentProcessed { [weak self] _ in self?.conn.cancel() })
-    }
-}
-
-/// 127.0.0.1 üzerinde çalışan küçük yerel proxy: adres kodlama ve giriş bilgisi sorunlarını çözer.
-final class Proxy: @unchecked Sendable {
-    static let shared = Proxy()
-    private let q = DispatchQueue(label: "webdav.proxy")
-    private let lock = NSLock()
-    private var listener: NWListener?
-    private var port: UInt16 = 0
-    private var routes: [String: (url: URL, user: String, pass: String)] = [:]
-    private var counter = 0
-
-    func start() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        if listener != nil, port != 0 { return true }
-        let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
-        guard let l = try? NWListener(using: params) else { return false }
-        let sem = DispatchSemaphore(value: 0)
-        l.stateUpdateHandler = { [weak self] st in
-            if case .ready = st { self?.port = l.port?.rawValue ?? 0; sem.signal() }
-            if case .failed = st { sem.signal() }
-        }
-        l.newConnectionHandler = { [weak self] c in self?.accept(c) }
-        l.start(queue: q)
-        _ = sem.wait(timeout: .now() + 3)
-        guard port != 0 else { l.cancel(); return false }
-        listener = l
-        return true
-    }
-
-    func register(_ url: URL, user: String, pass: String, name: String) -> String {
-        lock.lock(); defer { lock.unlock() }
-        counter += 1
-        routes[String(counter)] = (url, user, pass)
-        // Gerçek dosya adı korunur (altyazı araması için). Sadece adresi bozan ? ve # kodlanır.
-        let safeName = name.replacingOccurrences(of: "?", with: "%3F").replacingOccurrences(of: "#", with: "%23")
-        return "http://127.0.0.1:\(port)/\(counter)/\(safeName)"
-    }
-
-    private func accept(_ c: NWConnection) {
-        c.start(queue: q)
-        readHead(c, Data())
-    }
-
-    private func readHead(_ c: NWConnection, _ acc: Data) {
-        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, err in
-            guard let self = self else { return }
-            var buf = acc
-            if let d = data { buf.append(d) }
-            if buf.range(of: Data("\r\n\r\n".utf8)) != nil { self.respond(c, buf); return }
-            if err != nil || done || buf.count > 65536 { c.cancel(); return }
-            self.readHead(c, buf)
-        }
-    }
-
-    private func respond(_ c: NWConnection, _ raw: Data) {
-        let text = String(decoding: raw, as: UTF8.self)
-        let lines = text.components(separatedBy: "\r\n")
-        let first = (lines.first ?? "").split(separator: " ").map(String.init)
-        guard first.count >= 2 else { c.cancel(); return }
-        let method = first[0].uppercased()
-        let comps = first[1].split(separator: "/").map(String.init)
-        lock.lock(); let route = comps.first.flatMap { routes[$0] }; lock.unlock()
-        guard let r = route, method == "GET" || method == "HEAD" else {
-            c.send(content: Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
-                   completion: .contentProcessed { _ in c.cancel() })
-            return
-        }
-        var req = URLRequest(url: r.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
-        req.httpMethod = method
-        if let rg = lines.first(where: { $0.lowercased().hasPrefix("range:") }) {
-            req.setValue(rg.dropFirst(6).trimmingCharacters(in: .whitespaces), forHTTPHeaderField: "Range")
-        }
-        if !r.user.isEmpty {
-            req.setValue("Basic " + Data("\(r.user):\(r.pass)".utf8).base64EncodedString(),
-                         forHTTPHeaderField: "Authorization")
-        }
-        StreamRelay(c, user: r.user, pass: r.pass).start(req)
-    }
-}
-
 final class DAVParser: NSObject, XMLParserDelegate {
     var entries: [(href: String, isDir: Bool)] = []
     var href = "", text = "", isDir = false
@@ -190,6 +52,23 @@ final class DAVParser: NSObject, XMLParserDelegate {
     }
 }
 
+enum Player: String {
+    case omni, iina
+    var title: String { self == .omni ? "OmniPlayer" : "IINA" }
+    var scheme: String { self == .omni ? "omniplayer" : "iina" }
+}
+
+let variantHelp = [
+    "1: weblink?url= — tam adres bir kez kodlanmış (kullanıcı/şifre %-kodlu, yol orijinal)",
+    "2: weblink?url= — düz adres (kullanıcı/şifre ve yol çözülmüş), bir kez kodlanmış",
+    "3: weblink?url= — adres kodlanmadan, olduğu gibi eklenmiş",
+    "4: open?url= — tam adres bir kez kodlanmış",
+    "5: Uygulamayı doğrudan http adresiyle aç (şema yok)",
+    "6: weblink?url= — kullanıcı/şifre kodlu, yol çözülmüş, bir kez kodlanmış",
+    "7: .m3u oynatma listesi dosyası oluştur ve oynatıcıyla aç",
+    "8: weblink?url= — düz adres (çözülmüş), kodlanmadan eklenmiş",
+]
+
 let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","webm","mpg","mpeg","iso"]
 
 @MainActor final class Model: ObservableObject {
@@ -198,6 +77,7 @@ let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","we
     @Published var path: [URL] = []
     @Published var items: [Item] = []
     @Published var message = ""
+    @Published var player: Player = Player(rawValue: UserDefaults.standard.string(forKey: "player") ?? "") ?? .omni
     private var request = 0
 
     init() {
@@ -256,16 +136,57 @@ let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","we
         }
     }
 
-    func play(_ item: Item) {
-        let s = servers[selected]
-        guard Proxy.shared.start() else { message = "Yerel proxy başlatılamadı."; return }
-        let local = Proxy.shared.register(item.url, user: s.user, pass: Keychain.load(selected),
-                                          name: item.url.lastPathComponent)
-        let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        guard let video = local.addingPercentEncoding(withAllowedCharacters: safe),
-              let link = URL(string: "omniplayer://weblink?url=" + video) else { return }
-        message = ""
-        if !NSWorkspace.shared.open(link) { message = "OmniPlayer açılamadı. Yüklü mü?" }
+    func togglePlayer() {
+        player = player == .omni ? .iina : .omni
+        UserDefaults.standard.set(player.rawValue, forKey: "player")
+    }
+
+    func play(_ item: Item, variant: Int) {
+        let s = servers[selected], pass = Keychain.load(selected)
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        func enc(_ x: String) -> String { x.addingPercentEncoding(withAllowedCharacters: unreserved) ?? x }
+        guard let c = URLComponents(url: item.url, resolvingAgainstBaseURL: true),
+              let host = c.host, let scheme = c.scheme else { return }
+        let port = c.port.map { ":\($0)" } ?? ""
+        let auth = !s.user.isEmpty
+        let encUser = auth ? enc(s.user) + ":" + enc(pass) + "@" : ""
+        let rawUser = auth ? s.user + ":" + pass + "@" : ""
+        let urlA = scheme + "://" + encUser + host + port + c.percentEncodedPath   // orijinal kodlu yol
+        let urlPlain = scheme + "://" + rawUser + host + port + c.path              // her şey çözülmüş
+        let urlMixed = scheme + "://" + encUser + host + port + c.path              // kullanıcı kodlu, yol çözülmüş
+        let p = player.scheme
+
+        func mask(_ x: String) -> String {
+            guard auth, !pass.isEmpty else { return x }
+            return x.replacingOccurrences(of: enc(pass), with: "***").replacingOccurrences(of: pass, with: "***")
+        }
+        func launch(_ str: String) {
+            guard let u = URL(string: str) else { message = "Varyant \(variant): adres oluşturulamadı"; return }
+            message = "Varyant \(variant) → \(player.title)\n" + mask(str)
+            if !NSWorkspace.shared.open(u) { message += "\n(\(player.title) açılamadı, yüklü mü?)" }
+        }
+        func appURL() -> URL? { NSWorkspace.shared.urlForApplication(toOpen: URL(string: p + "://")!) }
+
+        switch variant {
+        case 1: launch("\(p)://weblink?url=" + enc(urlA))
+        case 2: launch("\(p)://weblink?url=" + enc(urlPlain))
+        case 3: launch("\(p)://weblink?url=" + urlA)
+        case 4: launch("\(p)://open?url=" + enc(urlA))
+        case 5:
+            guard let app = appURL(), let u = URL(string: urlA) else { message = "Varyant 5: uygulama bulunamadı"; return }
+            message = "Varyant 5 → \(player.title)\n" + mask(urlA)
+            NSWorkspace.shared.open([u], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        case 6: launch("\(p)://weblink?url=" + enc(urlMixed))
+        case 7:
+            guard let app = appURL() else { message = "Varyant 7: uygulama bulunamadı"; return }
+            let f = FileManager.default.temporaryDirectory.appendingPathComponent("webdav-oynatici.m3u")
+            let body = "#EXTM3U\n#EXTINF:-1,\(item.name)\n\(urlA)\n"
+            do { try body.write(to: f, atomically: true, encoding: .utf8) } catch { message = "Varyant 7: dosya yazılamadı"; return }
+            message = "Varyant 7 → \(player.title)\n" + mask(urlA)
+            NSWorkspace.shared.open([f], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+        case 8: launch("\(p)://weblink?url=" + urlPlain)
+        default: break
+        }
     }
 }
 
@@ -300,6 +221,9 @@ struct ContentView: View {
         VStack {
             HStack {
                 Button("Geri") { m.back() }.disabled(m.path.count < 2)
+                Button { m.togglePlayer() } label: {
+                    Label(m.player.title, systemImage: "arrow.triangle.2.circlepath.circle")
+                }.help("Oynatıcıyı değiştir (OmniPlayer ↔ IINA)")
                 Picker("", selection: $m.selected) {
                     ForEach(0..<2, id: \.self) { Text(m.servers[$0].name).tag($0) }
                 }.pickerStyle(.segmented)
@@ -309,12 +233,21 @@ struct ContentView: View {
             if !m.message.isEmpty { Text(m.message).foregroundStyle(.secondary) }
             List(m.items) { item in
                 HStack {
-                    Image(systemName: item.isDir ? "folder" : "film")
-                    Text(item.name)
-                    Spacer()
+                    HStack {
+                        Image(systemName: item.isDir ? "folder" : "film")
+                        Text(item.name)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { if item.isDir { m.open(item) } }
+                    if !item.isDir {
+                        ForEach(1...variantHelp.count, id: \.self) { n in
+                            Button("\(n)") { m.play(item, variant: n) }
+                                .buttonStyle(.bordered).controlSize(.small)
+                                .help(variantHelp[n - 1])
+                        }
+                    }
                 }
-                .contentShape(Rectangle())
-                .onTapGesture { item.isDir ? m.open(item) : m.play(item) }
             }
         }
         .frame(minWidth: 600, minHeight: 400)
