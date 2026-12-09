@@ -58,16 +58,54 @@ enum Player: String {
     var scheme: String { self == .omni ? "omniplayer" : "iina" }
 }
 
-let variantHelp = [
-    "1: weblink?url= — tam adres bir kez kodlanmış (kullanıcı/şifre %-kodlu, yol orijinal)",
-    "2: weblink?url= — düz adres (kullanıcı/şifre ve yol çözülmüş), bir kez kodlanmış",
-    "3: weblink?url= — adres kodlanmadan, olduğu gibi eklenmiş",
-    "4: open?url= — tam adres bir kez kodlanmış",
-    "5: Uygulamayı doğrudan http adresiyle aç (şema yok)",
-    "6: weblink?url= — kullanıcı/şifre kodlu, yol çözülmüş, bir kez kodlanmış",
-    "7: .m3u oynatma listesi dosyası oluştur ve oynatıcıyla aç",
-    "8: weblink?url= — düz adres (çözülmüş), kodlanmadan eklenmiş",
-]
+enum Wrap {
+    case weblinkEnc, weblinkRaw, weblinkTwice, openEnc, openRaw, direct, m3u
+    var desc: String {
+        switch self {
+        case .weblinkEnc: return "weblink?url= (1 kez kodlu)"
+        case .weblinkRaw: return "weblink?url= (kodsuz)"
+        case .weblinkTwice: return "weblink?url= (2 kez kodlu)"
+        case .openEnc: return "open?url= (1 kez kodlu)"
+        case .openRaw: return "open?url= (kodsuz)"
+        case .direct: return "doğrudan http ile aç"
+        case .m3u: return ".m3u dosyasıyla aç"
+        }
+    }
+}
+enum Form {
+    case a, plain, mixed, none
+    var desc: String {
+        switch self {
+        case .a: return "kullanıcı/şifre %-kodlu + orijinal yol"
+        case .plain: return "her şey çözülmüş (düz)"
+        case .mixed: return "kullanıcı/şifre %-kodlu + çözülmüş yol"
+        case .none: return "kullanıcı/şifresiz"
+        }
+    }
+}
+struct Variant: Identifiable {
+    let id: Int; let wrap: Wrap; let form: Form
+    var desc: String { "\(wrap.desc) · \(form.desc)" }
+}
+let allVariants: [Variant] = {
+    var out: [Variant] = []; var n = 0
+    for w in [Wrap.weblinkEnc, .weblinkRaw, .weblinkTwice, .openEnc, .openRaw, .direct, .m3u] {
+        for f in [Form.a, .plain, .mixed] { n += 1; out.append(Variant(id: n, wrap: w, form: f)) }
+    }
+    n += 1; out.append(Variant(id: n, wrap: .weblinkEnc, form: .none))
+    n += 1; out.append(Variant(id: n, wrap: .direct, form: .none))
+    return out
+}()
+
+struct Links { let a: String, plain: String, mixed: String, none: String, pass: String, auth: Bool
+    func get(_ f: Form) -> String {
+        switch f { case .a: return a; case .plain: return plain; case .mixed: return mixed; case .none: return none }
+    }
+    func mask(_ x: String) -> String {
+        guard auth, !pass.isEmpty else { return x }
+        return x.replacingOccurrences(of: Model.enc(pass), with: "***").replacingOccurrences(of: pass, with: "***")
+    }
+}
 
 let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","webm","mpg","mpeg","iso"]
 
@@ -136,56 +174,72 @@ let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","we
         }
     }
 
+    nonisolated static func enc(_ x: String) -> String {
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return x.addingPercentEncoding(withAllowedCharacters: unreserved) ?? x
+    }
+
+    func links(_ item: Item) -> Links? {
+        let s = servers[selected], pass = Keychain.load(selected)
+        guard let c = URLComponents(url: item.url, resolvingAgainstBaseURL: true),
+              let host = c.host, let rawScheme = c.scheme else { return nil }
+        // 443 portu https demektir; varsayılan portlar adresten çıkarılır.
+        let scheme = (c.port == 443) ? "https" : rawScheme
+        let port: String = {
+            guard let p = c.port else { return "" }
+            if (scheme == "https" && p == 443) || (scheme == "http" && p == 80) { return "" }
+            return ":\(p)"
+        }()
+        let auth = !s.user.isEmpty
+        let encUser = auth ? Model.enc(s.user) + ":" + Model.enc(pass) + "@" : ""
+        let rawUser = auth ? s.user + ":" + pass + "@" : ""
+        return Links(a: scheme + "://" + encUser + host + port + c.percentEncodedPath,
+                     plain: scheme + "://" + rawUser + host + port + c.path,
+                     mixed: scheme + "://" + encUser + host + port + c.path,
+                     none: scheme + "://" + host + port + c.percentEncodedPath,
+                     pass: pass, auth: auth)
+    }
+
     func togglePlayer() {
         player = player == .omni ? .iina : .omni
         UserDefaults.standard.set(player.rawValue, forKey: "player")
     }
 
-    func play(_ item: Item, variant: Int) {
-        let s = servers[selected], pass = Keychain.load(selected)
-        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-        func enc(_ x: String) -> String { x.addingPercentEncoding(withAllowedCharacters: unreserved) ?? x }
-        guard let c = URLComponents(url: item.url, resolvingAgainstBaseURL: true),
-              let host = c.host, let scheme = c.scheme else { return }
-        let port = c.port.map { ":\($0)" } ?? ""
-        let auth = !s.user.isEmpty
-        let encUser = auth ? enc(s.user) + ":" + enc(pass) + "@" : ""
-        let rawUser = auth ? s.user + ":" + pass + "@" : ""
-        let urlA = scheme + "://" + encUser + host + port + c.percentEncodedPath   // orijinal kodlu yol
-        let urlPlain = scheme + "://" + rawUser + host + port + c.path              // her şey çözülmüş
-        let urlMixed = scheme + "://" + encUser + host + port + c.path              // kullanıcı kodlu, yol çözülmüş
-        let p = player.scheme
+    func copy(_ item: Item, _ form: Form = .a) {
+        guard let l = links(item) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(l.get(form), forType: .string)
+        message = "Link kopyalandı (\(form.desc)):\n" + l.mask(l.get(form))
+    }
 
-        func mask(_ x: String) -> String {
-            guard auth, !pass.isEmpty else { return x }
-            return x.replacingOccurrences(of: enc(pass), with: "***").replacingOccurrences(of: pass, with: "***")
-        }
+    func play(_ item: Item, _ v: Variant) {
+        guard let l = links(item) else { return }
+        let u = l.get(v.form), p = player.scheme
         func launch(_ str: String) {
-            guard let u = URL(string: str) else { message = "Varyant \(variant): adres oluşturulamadı"; return }
-            message = "Varyant \(variant) → \(player.title)\n" + mask(str)
-            if !NSWorkspace.shared.open(u) { message += "\n(\(player.title) açılamadı, yüklü mü?)" }
+            guard let url = URL(string: str) else { message = "Varyant \(v.id): adres oluşturulamadı"; return }
+            message = "Varyant \(v.id) → \(player.title)\n" + l.mask(str)
+            if !NSWorkspace.shared.open(url) { message += "\n(\(player.title) açılamadı, yüklü mü?)" }
         }
-        func appURL() -> URL? { NSWorkspace.shared.urlForApplication(toOpen: URL(string: p + "://")!) }
-
-        switch variant {
-        case 1: launch("\(p)://weblink?url=" + enc(urlA))
-        case 2: launch("\(p)://weblink?url=" + enc(urlPlain))
-        case 3: launch("\(p)://weblink?url=" + urlA)
-        case 4: launch("\(p)://open?url=" + enc(urlA))
-        case 5:
-            guard let app = appURL(), let u = URL(string: urlA) else { message = "Varyant 5: uygulama bulunamadı"; return }
-            message = "Varyant 5 → \(player.title)\n" + mask(urlA)
-            NSWorkspace.shared.open([u], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-        case 6: launch("\(p)://weblink?url=" + enc(urlMixed))
-        case 7:
-            guard let app = appURL() else { message = "Varyant 7: uygulama bulunamadı"; return }
-            let f = FileManager.default.temporaryDirectory.appendingPathComponent("webdav-oynatici.m3u")
-            let body = "#EXTM3U\n#EXTINF:-1,\(item.name)\n\(urlA)\n"
-            do { try body.write(to: f, atomically: true, encoding: .utf8) } catch { message = "Varyant 7: dosya yazılamadı"; return }
-            message = "Varyant 7 → \(player.title)\n" + mask(urlA)
-            NSWorkspace.shared.open([f], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-        case 8: launch("\(p)://weblink?url=" + urlPlain)
-        default: break
+        switch v.wrap {
+        case .weblinkEnc: launch("\(p)://weblink?url=" + Model.enc(u))
+        case .weblinkRaw: launch("\(p)://weblink?url=" + u)
+        case .weblinkTwice: launch("\(p)://weblink?url=" + Model.enc(Model.enc(u)))
+        case .openEnc: launch("\(p)://open?url=" + Model.enc(u))
+        case .openRaw: launch("\(p)://open?url=" + u)
+        case .direct, .m3u:
+            guard let app = NSWorkspace.shared.urlForApplication(toOpen: URL(string: p + "://")!) else {
+                message = "Varyant \(v.id): \(player.title) bulunamadı"; return }
+            var target: URL?
+            if v.wrap == .direct {
+                target = URL(string: u)
+            } else {
+                let f = FileManager.default.temporaryDirectory.appendingPathComponent("webdav-oynatici.m3u")
+                let body = "#EXTM3U\n#EXTINF:-1,\(item.name)\n\(u)\n"
+                if (try? body.write(to: f, atomically: true, encoding: .utf8)) != nil { target = f }
+            }
+            guard let t = target else { message = "Varyant \(v.id): adres/dosya oluşturulamadı"; return }
+            message = "Varyant \(v.id) → \(player.title)\n" + l.mask(u)
+            NSWorkspace.shared.open([t], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
         }
     }
 }
@@ -230,7 +284,7 @@ struct ContentView: View {
                 Button("Yenile") { if m.path.isEmpty { m.connect() } else { Task { await m.load() } } }
                 Button("Ayarlar") { settings = true }
             }.padding([.horizontal, .top])
-            if !m.message.isEmpty { Text(m.message).foregroundStyle(.secondary) }
+            if !m.message.isEmpty { Text(m.message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).padding(.horizontal) }
             List(m.items) { item in
                 HStack {
                     HStack {
@@ -239,13 +293,18 @@ struct ContentView: View {
                         Spacer()
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { if item.isDir { m.open(item) } }
+                    .onTapGesture { if item.isDir { m.open(item) } else { m.copy(item) } }
                     if !item.isDir {
-                        ForEach(1...variantHelp.count, id: \.self) { n in
-                            Button("\(n)") { m.play(item, variant: n) }
-                                .buttonStyle(.bordered).controlSize(.small)
-                                .help(variantHelp[n - 1])
-                        }
+                        Menu("Oynat") {
+                            ForEach(allVariants) { v in
+                                if v.id > 1 && (v.id - 1) % 3 == 0 { Divider() }
+                                Button("\(v.id) · \(v.desc)") { m.play(item, v) }
+                            }
+                            Divider()
+                            ForEach([Form.a, .plain, .mixed, .none], id: \.desc) { f in
+                                Button("Linki kopyala · \(f.desc)") { m.copy(item, f) }
+                            }
+                        }.fixedSize()
                     }
                 }
             }
