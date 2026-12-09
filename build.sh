@@ -2,7 +2,8 @@
 set -e
 cd "$(dirname "$0")"
 APP="WebDAV Oynatici.app"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 for ARCH in arm64 x86_64; do
   swiftc -parse-as-library -O -target $ARCH-apple-macos13.0 App.swift -o bin-$ARCH
 done
@@ -13,6 +14,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>WebDAVOynatici</string>
 <key>CFBundleIdentifier</key><string>local.webdavoynatici</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleName</key><string>WebDAV Oynatici</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>

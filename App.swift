@@ -52,58 +52,13 @@ final class DAVParser: NSObject, XMLParserDelegate {
     }
 }
 
-enum Player: String {
-    case omni, iina
-    var title: String { self == .omni ? "OmniPlayer" : "IINA" }
-    var scheme: String { self == .omni ? "omniplayer" : "iina" }
-}
-
-enum Wrap {
-    case weblinkEnc, weblinkRaw, weblinkTwice, openEnc, openRaw, direct, m3u
-    var desc: String {
-        switch self {
-        case .weblinkEnc: return "weblink?url= (1 kez kodlu)"
-        case .weblinkRaw: return "weblink?url= (kodsuz)"
-        case .weblinkTwice: return "weblink?url= (2 kez kodlu)"
-        case .openEnc: return "open?url= (1 kez kodlu)"
-        case .openRaw: return "open?url= (kodsuz)"
-        case .direct: return "doğrudan http ile aç"
-        case .m3u: return ".m3u dosyasıyla aç"
-        }
+enum Player: String, CaseIterable {
+    case omni, iina, infuse
+    var title: String {
+        switch self { case .omni: return "OmniPlayer"; case .iina: return "IINA"; case .infuse: return "Infuse" }
     }
-}
-enum LinkForm {
-    case a, plain, mixed, none
-    var desc: String {
-        switch self {
-        case .a: return "kullanıcı/şifre %-kodlu + orijinal yol"
-        case .plain: return "her şey çözülmüş (düz)"
-        case .mixed: return "kullanıcı/şifre %-kodlu + çözülmüş yol"
-        case .none: return "kullanıcı/şifresiz"
-        }
-    }
-}
-struct Variant: Identifiable {
-    let id: Int; let wrap: Wrap; let form: LinkForm
-    var desc: String { "\(wrap.desc) · \(form.desc)" }
-}
-let allVariants: [Variant] = {
-    var out: [Variant] = []; var n = 0
-    for w in [Wrap.weblinkEnc, .weblinkRaw, .weblinkTwice, .openEnc, .openRaw, .direct, .m3u] {
-        for f in [LinkForm.a, .plain, .mixed] { n += 1; out.append(Variant(id: n, wrap: w, form: f)) }
-    }
-    n += 1; out.append(Variant(id: n, wrap: .weblinkEnc, form: .none))
-    n += 1; out.append(Variant(id: n, wrap: .direct, form: .none))
-    return out
-}()
-
-struct Links { let a: String, plain: String, mixed: String, none: String, pass: String, auth: Bool
-    func get(_ f: LinkForm) -> String {
-        switch f { case .a: return a; case .plain: return plain; case .mixed: return mixed; case .none: return none }
-    }
-    func mask(_ x: String) -> String {
-        guard auth, !pass.isEmpty else { return x }
-        return x.replacingOccurrences(of: Model.enc(pass), with: "***").replacingOccurrences(of: pass, with: "***")
+    var scheme: String {
+        switch self { case .omni: return "omniplayer"; case .iina: return "iina"; case .infuse: return "infuse" }
     }
 }
 
@@ -179,7 +134,13 @@ let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","we
         return x.addingPercentEncoding(withAllowedCharacters: unreserved) ?? x
     }
 
-    func links(_ item: Item) -> Links? {
+    func setPlayer(_ p: Player) {
+        player = p
+        UserDefaults.standard.set(p.rawValue, forKey: "player")
+    }
+
+    /// plain: her şey çözülmüş (OmniPlayer/IINA için), encoded: standart kodlu adres (Infuse ve kopyalama için)
+    private func videoURLs(_ item: Item) -> (plain: String, encoded: String)? {
         let s = servers[selected], pass = Keychain.load(selected)
         guard let c = URLComponents(url: item.url, resolvingAgainstBaseURL: true),
               let host = c.host, let rawScheme = c.scheme else { return nil }
@@ -193,54 +154,28 @@ let videoTypes: Set = ["mp4","mkv","avi","mov","m4v","ts","m2ts","wmv","flv","we
         let auth = !s.user.isEmpty
         let encUser = auth ? Model.enc(s.user) + ":" + Model.enc(pass) + "@" : ""
         let rawUser = auth ? s.user + ":" + pass + "@" : ""
-        return Links(a: scheme + "://" + encUser + host + port + c.percentEncodedPath,
-                     plain: scheme + "://" + rawUser + host + port + c.path,
-                     mixed: scheme + "://" + encUser + host + port + c.path,
-                     none: scheme + "://" + host + port + c.percentEncodedPath,
-                     pass: pass, auth: auth)
+        return (scheme + "://" + rawUser + host + port + c.path,
+                scheme + "://" + encUser + host + port + c.percentEncodedPath)
     }
 
-    func togglePlayer() {
-        player = player == .omni ? .iina : .omni
-        UserDefaults.standard.set(player.rawValue, forKey: "player")
+    func play(_ item: Item) {
+        guard let u = videoURLs(item) else { return }
+        let str: String
+        switch player {
+        case .omni, .iina: str = "\(player.scheme)://weblink?url=" + u.plain      // 5 numaralı yöntem
+        case .infuse: str = "infuse://x-callback-url/play?url=" + Model.enc(u.encoded)
+        }
+        guard let link = URL(string: str) else { message = "Adres oluşturulamadı."; return }
+        message = ""
+        if !NSWorkspace.shared.open(link) { message = "\(player.title) açılamadı. Yüklü mü?" }
     }
 
-    func copy(_ item: Item, _ form: LinkForm = .a) {
-        guard let l = links(item) else { return }
+    /// Option + tık: linki panoya kopyalar (oynatıcıda elle denemek için).
+    func copyLink(_ item: Item) {
+        guard let u = videoURLs(item) else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(l.get(form), forType: .string)
-        message = "Link kopyalandı (\(form.desc)):\n" + l.mask(l.get(form))
-    }
-
-    func play(_ item: Item, _ v: Variant) {
-        guard let l = links(item) else { return }
-        let u = l.get(v.form), p = player.scheme
-        func launch(_ str: String) {
-            guard let url = URL(string: str) else { message = "Varyant \(v.id): adres oluşturulamadı"; return }
-            message = "Varyant \(v.id) → \(player.title)\n" + l.mask(str)
-            if !NSWorkspace.shared.open(url) { message += "\n(\(player.title) açılamadı, yüklü mü?)" }
-        }
-        switch v.wrap {
-        case .weblinkEnc: launch("\(p)://weblink?url=" + Model.enc(u))
-        case .weblinkRaw: launch("\(p)://weblink?url=" + u)
-        case .weblinkTwice: launch("\(p)://weblink?url=" + Model.enc(Model.enc(u)))
-        case .openEnc: launch("\(p)://open?url=" + Model.enc(u))
-        case .openRaw: launch("\(p)://open?url=" + u)
-        case .direct, .m3u:
-            guard let app = NSWorkspace.shared.urlForApplication(toOpen: URL(string: p + "://")!) else {
-                message = "Varyant \(v.id): \(player.title) bulunamadı"; return }
-            var target: URL?
-            if v.wrap == .direct {
-                target = URL(string: u)
-            } else {
-                let f = FileManager.default.temporaryDirectory.appendingPathComponent("webdav-oynatici.m3u")
-                let body = "#EXTM3U\n#EXTINF:-1,\(item.name)\n\(u)\n"
-                if (try? body.write(to: f, atomically: true, encoding: .utf8)) != nil { target = f }
-            }
-            guard let t = target else { message = "Varyant \(v.id): adres/dosya oluşturulamadı"; return }
-            message = "Varyant \(v.id) → \(player.title)\n" + l.mask(u)
-            NSWorkspace.shared.open([t], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-        }
+        NSPasteboard.general.setString(u.encoded, forType: .string)
+        message = "Link kopyalandı."
     }
 }
 
@@ -275,9 +210,13 @@ struct ContentView: View {
         VStack {
             HStack {
                 Button("Geri") { m.back() }.disabled(m.path.count < 2)
-                Button { m.togglePlayer() } label: {
-                    Label(m.player.title, systemImage: "arrow.triangle.2.circlepath.circle")
-                }.help("Oynatıcıyı değiştir (OmniPlayer ↔ IINA)")
+                Menu {
+                    ForEach(Player.allCases, id: \.self) { p in
+                        Button(p == m.player ? "✓ \(p.title)" : p.title) { m.setPlayer(p) }
+                    }
+                } label: {
+                    Label(m.player.title, systemImage: "play.rectangle.fill")
+                }.fixedSize().help("Oynatıcıyı seç")
                 Picker("", selection: $m.selected) {
                     ForEach(0..<2, id: \.self) { Text(m.servers[$0].name).tag($0) }
                 }.pickerStyle(.segmented)
@@ -287,32 +226,28 @@ struct ContentView: View {
             if !m.message.isEmpty { Text(m.message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled).padding(.horizontal) }
             List(m.items) { item in
                 HStack {
-                    HStack {
-                        Image(systemName: item.isDir ? "folder" : "film")
-                        Text(item.name)
-                        Spacer()
-                    }
-                    .contentShape(Rectangle())
-                    .onTapGesture { if item.isDir { m.open(item) } else { m.copy(item) } }
-                    if !item.isDir {
-                        Menu("Oynat") {
-                            ForEach(allVariants) { v in
-                                if v.id > 1 && (v.id - 1) % 3 == 0 { Divider() }
-                                Button("\(v.id) · \(v.desc)") { m.play(item, v) }
-                            }
-                            Divider()
-                            ForEach([LinkForm.a, .plain, .mixed, .none], id: \.desc) { f in
-                                Button("Linki kopyala · \(f.desc)") { m.copy(item, f) }
-                            }
-                        }.fixedSize()
-                    }
+                    Image(systemName: item.isDir ? "folder.fill" : "film")
+                        .foregroundStyle(item.isDir ? Color.orange : Color.secondary)
+                    Text(item.name)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if item.isDir { m.open(item) }
+                    else if NSEvent.modifierFlags.contains(.option) { m.copyLink(item) }
+                    else { m.play(item) }
                 }
             }
+            .scrollContentBackground(.hidden)
         }
+        .background(Color(red: 0.07, green: 0.08, blue: 0.11))
         .frame(minWidth: 600, minHeight: 400)
         .onAppear { m.connect() }
         .onChange(of: m.selected) { _ in m.connect() }
         .sheet(isPresented: $settings) { SettingsView(m: m) }
+        .preferredColorScheme(.dark)
+        .tint(.orange)
+        .onAppear { NSApp.appearance = NSAppearance(named: .darkAqua) }
     }
 }
 
